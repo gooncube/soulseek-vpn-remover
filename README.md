@@ -18,6 +18,10 @@ A Nicotine+ extension to ping the Netify.ai website to test if any of a detected
 
     It prints all of its taken actions to a log file in the home directory and to the debug window
 
+    the command /vpurge can be typed in any chat box to pull a recent list of IP addresses associated with VPNs from https://github.com/Joe12387/open-source-vpn-ip-lists to create a local pre-made list of offending IPs, it can also update the list as Joe12387 updates the lists on the repo
+
+    the command /vpclear will remove all stored offending and non-offending IP addresses, resetting the plugin to a base state
+
 
 
 
