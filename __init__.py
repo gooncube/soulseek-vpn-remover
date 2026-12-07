@@ -1,4 +1,4 @@
-# Netify IP Ban - bootloader.  This file never changes between versions.
+# Soulseek VPN Remover - bootloader.  This file never changes between versions.
 #
 # Installing: copy ONLY this file and PLUGININFO into a folder in Nicotine+'s plugins
 # directory and enable the plugin.  On first start it offers to download everything
@@ -56,7 +56,7 @@ STARTUP_DELAY = 8       # seconds, so the main window exists before any popup
 AUTO_RESTART = True     # restart Nicotine+ after a successful install/update/repair
 RESTART_DELAY = 5       # seconds between the "restarting" status and the restart
 
-DEBUG_FILE = os.path.join(os.path.expanduser("~"), "nicotine_netify_bootloader_debug.log")
+DEBUG_FILE = os.path.join(os.path.expanduser("~"), "nicotine_soulseek_vpn_remover_bootloader_debug.log")
 
 _HASH_RE = re.compile(r"^[0-9a-f]{64}$")
 _VERSION_RE = re.compile(r"^[0-9A-Za-z][0-9A-Za-z._-]{0,63}$")
@@ -82,7 +82,7 @@ def _dbg_ui(line):
 
 def _dbg(text):
     """Debug echo: Nicotine+ debug log + DEBUG_FILE. Never raises."""
-    line = "[Netify IP Ban bootloader] " + str(text)
+    line = "[Soulseek VPN Remover bootloader] " + str(text)
     try:
         with _dbg_lock:
             try:
@@ -106,7 +106,7 @@ def _dbg(text):
 def _dbg_file_only(text):
     try:
         with _dbg_lock, open(DEBUG_FILE, "a", encoding="utf-8") as f:
-            f.write(time.strftime("%Y-%m-%d %H:%M:%S ") + "[Netify IP Ban bootloader] " + text + "\n")
+            f.write(time.strftime("%Y-%m-%d %H:%M:%S ") + "[Soulseek VPN Remover bootloader] " + text + "\n")
     except Exception:
         pass
 
@@ -291,9 +291,9 @@ def _out(p, text):
 
 def _status(p, text):
     """Progress/status line: always in the Nicotine+ log, and in command output too."""
-    _say(p, "Netify IP Ban: " + text)
+    _say(p, "Soulseek VPN Remover: " + text)
     try:
-        p.output("Netify IP Ban: " + text)
+        p.output("Soulseek VPN Remover: " + text)
     except Exception:
         pass
 
@@ -444,7 +444,7 @@ def _do_restart(p, text):
     _dbg("restart timer fired")
     if not _restart(p):
         _status(p, "could not restart automatically; please restart Nicotine+ yourself")
-        _show_dialog(p, "Netify IP Ban",
+        _show_dialog(p, "Soulseek VPN Remover",
                      text + "\n\nNicotine+ could not be restarted automatically. "
                      "Please restart it yourself to load the new runtime.",
                      [("OK", "ok")], lambda key: None)
@@ -556,7 +556,7 @@ def _finish(p, ok, label, detail):
     if not ok:
         text = "%s FAILED: %s" % (label, detail)
         _status(p, text)
-        _show_dialog(p, "Netify IP Ban", text, [("OK", "ok")], lambda key: None)
+        _show_dialog(p, "Soulseek VPN Remover", text, [("OK", "ok")], lambda key: None)
         return
     text = "%s complete: runtime version %s is installed." % (label, detail)
     if AUTO_RESTART:
@@ -566,7 +566,7 @@ def _finish(p, ok, label, detail):
         t.start()
     else:
         _status(p, text + " Restart Nicotine+ to load it.")
-        _show_dialog(p, "Netify IP Ban", text + "\n\nRestart Nicotine+ to load it.",
+        _show_dialog(p, "Soulseek VPN Remover", text + "\n\nRestart Nicotine+ to load it.",
                      [("OK", "ok")], lambda key: None)
 
 
@@ -592,7 +592,7 @@ def _prompt_update(p, local, latest):
         return
     _state["update_prompted"] = True
     _dbg("update prompt: installed %r, latest %r" % (local, latest))
-    text = ("A different version of Netify IP Ban is available.\n\nInstalled: %s\nLatest: %s\n\n"
+    text = ("A different version of Soulseek VPN Remover is available.\n\nInstalled: %s\nLatest: %s\n\n"
             "Install the latest version now? Nicotine+ will restart when it finishes."
             % (local or "unknown", latest))
 
@@ -600,7 +600,7 @@ def _prompt_update(p, local, latest):
         if key == "yes":
             _start_install(p, latest, "Update")
 
-    if not _show_dialog(p, "Netify IP Ban update", text,
+    if not _show_dialog(p, "Soulseek VPN Remover update", text,
                         [("Update now", "yes"), ("Not now", "no")], answer):
         _status(p, "version %s is available (installed: %s). Type /vpupdate yes to install it."
                 % (latest, local or "unknown"))
@@ -614,14 +614,14 @@ def _prompt_repair(p, reason):
     _dbg("install/repair prompt: fresh=%s reason=%s" % (_is_fresh(), reason))
 
     if _is_fresh():
-        title = "Netify IP Ban setup"
-        text = ("Netify IP Ban hasn't downloaded its runtime yet.\n\nDownload and install the "
+        title = "Soulseek VPN Remover setup"
+        text = ("Soulseek VPN Remover hasn't downloaded its runtime yet.\n\nDownload and install the "
                 "latest version from GitHub now? Nicotine+ will restart when it finishes.")
         yes_label, label = "Install now", "Install"
         fallback = "runtime not installed yet. Type /vprepair to download and install it."
     else:
-        title = "Netify IP Ban runtime problem"
-        text = ("The Netify IP Ban runtime script is damaged, missing or has been modified, so it "
+        title = "Soulseek VPN Remover runtime problem"
+        text = ("The Soulseek VPN Remover runtime script is damaged, missing or has been modified, so it "
                 "was NOT loaded.\n\nReason: %s\n\nRepair it now by re-downloading it? "
                 "Nicotine+ will restart when it finishes." % reason)
         yes_label, label = "Repair now", "Repair"
@@ -672,9 +672,9 @@ def _install_commands(p):
         _start_install(p, _local_version_or_none(), "Install" if _is_fresh() else "Repair")
 
     p.commands["vpupdate"] = {"callback": vpupdate, "parameters": ["[yes]"],
-                              "description": "Check for a newer Netify IP Ban runtime ('yes' installs it)"}
+                              "description": "Check for a newer Soulseek VPN Remover runtime ('yes' installs it)"}
     p.commands["vprepair"] = {"callback": vprepair, "parameters": [],
-                              "description": "Install or re-download the Netify IP Ban runtime"}
+                              "description": "Install or re-download the Soulseek VPN Remover runtime"}
 
 
 def _start_update_timer(p):
@@ -705,7 +705,7 @@ def _local_state():
 
 
 def _load_runtime(data):
-    module = types.ModuleType("netify_ip_ban_runtime")
+    module = types.ModuleType("soulseek_vpn_remover_runtime")
     module.__file__ = RUNTIME_PATH
     code = compile(data, RUNTIME_PATH, "exec")
     sys.modules[module.__name__] = module
@@ -723,9 +723,9 @@ class SafeModePlugin(BasePlugin):
         self.commands = {}
         _install_commands(self)
         if _is_fresh():
-            _say(self, "Netify IP Ban: first run, the runtime is not installed yet")
+            _say(self, "Soulseek VPN Remover: first run, the runtime is not installed yet")
         else:
-            _say(self, "Netify IP Ban SAFE MODE (no IP checking): " + _BOOT_DETAIL)
+            _say(self, "Soulseek VPN Remover SAFE MODE (no IP checking): " + _BOOT_DETAIL)
         t = threading.Timer(STARTUP_DELAY, _main_checked, args=(_prompt_repair, self, _BOOT_DETAIL))
         t.daemon = True
         t.start()
@@ -750,7 +750,7 @@ def _build_plugin_class(base):
             _dbg("runtime Plugin created, commands now: %s" % sorted(getattr(self, "commands", {})))
             try:
                 _install_commands(self)
-                _say(self, "Netify IP Ban runtime version %s loaded" % (_read_text(VERSION_PATH) or "?"))
+                _say(self, "Soulseek VPN Remover runtime version %s loaded" % (_read_text(VERSION_PATH) or "?"))
                 _start_update_timer(self)
             except Exception:
                 _dbg_exc("bootloader setup after runtime init failed")
