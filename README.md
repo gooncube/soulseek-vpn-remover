@@ -4,7 +4,7 @@ A Nicotine+ extension to ping the Netify.ai website to test if any of a detected
 # Installation
     In Nicotine+ settings, select the "Plugins" menu, then press "Add Plugins"
 
-    In the opened directory, create a folder named "netify_ip_ban"
+    In the opened directory, create a folder named "soulseek_vpn_remover"
 
     Copy "PLUGININFO" and "__init__.py" to the folder
 
