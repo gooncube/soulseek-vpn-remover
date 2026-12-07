@@ -1,589 +1,397 @@
-# Netify IP Ban - Nicotine+ plugin
+# Netify IP Ban - bootloader.  This file never changes between versions.
 #
-# For every IP the client learns about (chatroom messages/joins, search requests,
-# private messages, upload requests, address lookups), fetches
-#   https://www.netify.ai/resources/ips/<ip>
-# and if ANY keyword below appears in the page text, it:
-#   - bans the IP, ignores the IP
-#   - bans and ignores every account seen on that IP (now and in the future)
-#   - logs the IP and all its accounts to LOG_FILE
-# Every IP is checked against the local logs first: flagged IPs and known-safe IPs
-# are never looked up on netify again (safe IPs only if SAFE_EXPIRY_DAYS is 0).
-# Users on your buddy list are never looked up, never actioned, and an IP a buddy
-# is using is never flagged. Actioned users who try to download get BAN_MESSAGE as a DM.
+# It does three things:
+#   1. Verifies runtime.py against the SHA-256 stored in runtime.sha256 and, if it
+#      matches, loads it as the real plugin.  If runtime.py is missing, damaged or
+#      modified, nothing from it is executed: the plugin starts in SAFE MODE and
+#      offers to repair it.
+#   2. Shortly after startup, compares runtime.version with the last line of the
+#      "manifest" file on GitHub and offers to install the newest runtime if they differ.
+#   3. Installs/repairs the runtime: fetches <version>/runtimehash.sha256, writes it to
+#      runtime.sha256, writes the version to runtime.version, erases runtime.py, then
+#      writes the freshly downloaded <version>/runtime.py.  If this is interrupted,
+#      the hash no longer matches and the next start offers a repair.
 #
-# Keywords are edited here, in the code. Reload the plugin after changing them.
+# Manual commands (also the fallback if popups aren't available):
+#   /vpupdate        check for a newer version and ask
+#   /vpupdate yes    check and install without asking
+#   /vprepair        re-download the installed version's runtime
 
-import ipaddress
+import hashlib
 import os
-import queue
 import re
+import sys
 import threading
-import time
+import types
 import urllib.error
+import urllib.parse
 import urllib.request
-from html import unescape
 
 from pynicotine.pluginsystem import BasePlugin
 
-# ----------------------------------------------------------------------------
-# EDIT ME
-# ----------------------------------------------------------------------------
-KEYWORDS = [
-    "proxy",
-    "tor exit",
-    "tor network",
-    "tor relay",
-    "data center",
-    "datacenter",
-    "airvpn",
-    "cloudflare",
-    "avg",
-    "anonine",
-    "avast",
-    "azire",
-    "betternet",
-    "boxpn",
-    "browsec",
-    "cryptostorm",
-    "cyberghost",
-    "easy hide",
-    "expressvpn",
-    "fastvpn",
-    "fastestvpn",
-    "fastly",
-    "firefox vpn",
-    "frootvpn",
-    "getflix",
-    "ghostpath",
-    "hide.me",
-    "hola vpn",
-    "hotspot shield",
-    "ic vpn",
-    "ipvanish",
-    "ivpn",
-    "linkvpn",
-    "mozilla vpn",
-    "mullvad vpn",
-    "nordvpn",
-    "norton vpn",
-    "omg vpn",
-    "ovpn",
-    "octovpn",
-    "pia vpn",
-    "potatovpn",
-    "privadovpn",
-    "privatevpn",
-    "proton vpn",
-    "psiphon",
-    "purevpn",
-    "secure signal vpn",
-    "secure vpn",
-    "slickvpn",
-    "speedify vpn",
-    "surfshark",
-    "thunder vpn",
-    "tikvpn",
-    "torguard",
-    "touch vpn",
-    "transocks",
-    "trusted proxies",
-    "tunnelbear",
-    "turbo vpn",
-    "ultravpn",
-    "urbanvpn",
-    "vpn lumos",
-    "vpn monster",
-    "vpn unlimited",
-    "vpn by google",
-    "vpn360",
-    "vpnsecure",
-    "vpntunnel",
-    "vyprvpn",
-    "wlvpn",
-    "windscribe",
-    "x-vpn",
-    "zoogvpn",
-    "sshocean",
-]
-CASE_SENSITIVE = False
+HERE = os.path.dirname(os.path.abspath(__file__))
+RUNTIME_PATH = os.path.join(HERE, "runtime.py")
+HASH_PATH = os.path.join(HERE, "runtime.sha256")
+VERSION_PATH = os.path.join(HERE, "runtime.version")
 
-LOG_FILE = os.path.join(os.path.expanduser("~"), "nicotine_flagged_ips.log")        # violating IPs
-SAFE_LOG_FILE = os.path.join(os.path.expanduser("~"), "nicotine_safe_ips.log")      # known-safe IPs
-SAFE_EXPIRY_DAYS = 0    # re-check a safe IP after this many days (0 = never re-check)
+MANIFEST_REPO = "gooncube/soulseek-vpn-remover-versions-checkup"
+MANIFEST_FILE = "manifest"
+RUNTIME_REPO = "gooncube/soulseek-vpn-remover"
+BRANCHES = ("HEAD", "main", "master")
+USER_AGENT = "Mozilla/5.0 (X11; Linux x86_64; rv:128.0) Gecko/20100101 Firefox/128.0"
+TIMEOUT = 20
+MAX_BYTES = 5 * 1024 * 1024
+STARTUP_DELAY = 8   # seconds, so the main window exists before any popup
 
-# DM sent to an actioned (banned) user when they try to download from you.
-BAN_MESSAGE = "You are banned for use of a VPN."
-DM_COOLDOWN = 600       # seconds before the same user can be DMed again
-
-LOOKUP_URL = "https://www.netify.ai/resources/ips/"
-FETCH_DELAY = 1.5       # seconds between page fetches (be polite / avoid rate limits)
-REQUEST_TIMEOUT = 15    # seconds
-USER_AGENT = ("Mozilla/5.0 (X11; Linux x86_64; rv:128.0) "
-              "Gecko/20100101 Firefox/128.0")
-# ----------------------------------------------------------------------------
+_HASH_RE = re.compile(r"^[0-9a-f]{64}$")
+_VERSION_RE = re.compile(r"^[0-9A-Za-z][0-9A-Za-z._-]{0,63}$")
+_state = {"update_prompted": False, "repair_prompted": False, "busy": False}
 
 
-def page_text(html):
-    html = re.sub(r"(?is)<(script|style|noscript)\b.*?</\1>", " ", html)
-    html = re.sub(r"(?s)<!--.*?-->", " ", html)
-    html = re.sub(r"(?s)<[^>]+>", " ", html)
-    return re.sub(r"\s+", " ", unescape(html))
+# ----------------------------------------------------------------- helpers
 
-
-def find_keywords(text):
-    hay = text if CASE_SENSITIVE else text.lower()
-    found = []
-    for kw in KEYWORDS:
-        needle = kw if CASE_SENSITIVE else kw.lower()
-        if needle and needle in hay:
-            found.append(kw)
-    return found
-
-
-def fetch_matches(ip):
-    """Returns (matched, detail). matched is a list of keywords, or None if the
-    lookup failed (retry later). detail is a short human-readable status."""
-    req = urllib.request.Request(LOOKUP_URL + ip, headers={
-        "User-Agent": USER_AGENT,
-        "Accept": "text/html,application/xhtml+xml",
-        "Accept-Language": "en-US,en;q=0.9",
-    })
+def _read(path):
     try:
-        with urllib.request.urlopen(req, timeout=REQUEST_TIMEOUT) as resp:
-            status = resp.status
-            html = resp.read().decode("utf-8", errors="replace")
-    except urllib.error.HTTPError as e:
-        if e.code == 404:
-            return [], "HTTP 404 (no page for this IP, treated as clean)"
-        if e.code == 429:
-            time.sleep(30)
-            return None, "HTTP 429 (rate limited, waited 30s, will retry later)"
-        return None, "HTTP %s %s (will retry later)" % (e.code, e.reason)
-    except Exception as e:
-        return None, "request error: %s: %s (will retry later)" % (type(e).__name__, e)
-    text = page_text(html)
-    return find_keywords(text), "HTTP %s, %d chars of page text" % (status, len(text))
+        with open(path, "rb") as f:
+            return f.read()
+    except OSError:
+        return None
 
 
-class Plugin(BasePlugin):
+def _read_text(path):
+    data = _read(path)
+    return data.decode("utf-8", errors="replace").strip() if data is not None else None
+
+
+def _sha256(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def _write_atomic(path, data):
+    tmp = path + ".tmp"
+    with open(tmp, "wb") as f:
+        f.write(data)
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(tmp, path)
+
+
+def _fetch_raw(repo, path):
+    """Returns (bytes, error); bytes is None on failure."""
+    last = "no response"
+    for branch in BRANCHES:
+        url = "https://raw.githubusercontent.com/%s/%s/%s" % (
+            repo, branch, urllib.parse.quote(path, safe="/"))
+        req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
+        try:
+            with urllib.request.urlopen(req, timeout=TIMEOUT) as resp:
+                data = resp.read(MAX_BYTES + 1)
+            if len(data) > MAX_BYTES:
+                return None, "file too large"
+            return data, None
+        except urllib.error.HTTPError as e:
+            last = "HTTP %s on %s" % (e.code, url)
+        except Exception as e:
+            return None, "%s: %s" % (type(e).__name__, e)
+    return None, last
+
+
+def _fetch_latest_version():
+    data, err = _fetch_raw(MANIFEST_REPO, MANIFEST_FILE)
+    if data is None:
+        return None, "could not fetch manifest (%s)" % err
+    lines = [x.strip() for x in data.decode("utf-8", errors="replace").splitlines() if x.strip()]
+    if not lines or not _VERSION_RE.match(lines[-1]):
+        return None, "manifest is empty or its last line is not a version number"
+    return lines[-1], None
+
+
+def _main(fn, *args):
+    """Run fn on the GUI/main thread when possible."""
+    try:
+        from pynicotine.events import events
+        events.invoke_main_thread(fn, *args)
+        return
+    except Exception:
+        pass
+    try:
+        from gi.repository import GLib
+
+        def once():
+            fn(*args)
+            return False
+        GLib.idle_add(once)
+        return
+    except Exception:
+        pass
+    fn(*args)
+
+
+def _say(p, text):
+    try:
+        p.log("%s", (text,))
+    except Exception:
+        pass
+
+
+def _out(p, text):
+    try:
+        p.output(text)
+    except Exception:
+        _say(p, text)
+
+
+def _show_dialog(p, title, message, buttons, callback):
+    """Shows a Nicotine+ popup. buttons = [(label, key)]; callback(key) gets the
+    chosen key. Returns False if no popup could be shown (caller falls back to text)."""
+    try:
+        try:
+            from pynicotine.gtkgui.widgets.dialogs import OptionDialog   # Nicotine+ 3.3+
+        except ImportError:
+            from pynicotine.gtkgui.dialogs import OptionDialog           # Nicotine+ 3.2
+    except Exception:
+        return False
+
+    parent = None
+    for expr in (lambda: p.core.application.window,
+                 lambda: p.frame.window,
+                 lambda: p.frame.MainWindow):
+        try:
+            parent = expr()
+            if parent is not None:
+                break
+        except Exception:
+            parent = None
+
+    for style in ("str", "int"):
+        ids = {}
+        btns = []
+        for i, (label, key) in enumerate(buttons):
+            rid = key if style == "str" else i + 1
+            ids[rid] = key
+            ids[str(rid)] = key
+            btns.append((label, rid))
+
+        def cb(*args, _ids=ids):
+            rid = args[1] if len(args) > 1 else (args[0] if args else None)
+            callback(_ids.get(rid) or _ids.get(str(rid)))
+
+        try:
+            dialog = OptionDialog(parent=parent, title=title, message=message,
+                                  callback=cb, buttons=btns)
+            (getattr(dialog, "present", None) or dialog.show)()
+            return True
+        except Exception:
+            continue
+    return False
+
+
+# ------------------------------------------------------- install / repair
+
+def _install(version):
+    """Returns (ok, message). Nothing on disk changes unless the download verified."""
+    if not _VERSION_RE.match(version or ""):
+        return False, "invalid version string"
+    raw, err = _fetch_raw(RUNTIME_REPO, "%s/runtimehash.sha256" % version)
+    if raw is None:
+        return False, "could not fetch runtimehash.sha256 for %s (%s)" % (version, err)
+    digest = raw.decode("ascii", errors="replace").strip().lower()
+    if not _HASH_RE.match(digest):
+        return False, "runtimehash.sha256 for %s is not a single SHA-256 hash" % version
+    data, err = _fetch_raw(RUNTIME_REPO, "%s/runtime.py" % version)
+    if data is None:
+        return False, "could not download runtime.py for %s (%s)" % (version, err)
+    if _sha256(data) != digest:
+        return False, ("downloaded runtime.py for %s does not match its published hash; "
+                       "nothing was changed" % version)
+    try:
+        _write_atomic(HASH_PATH, (digest + "\n").encode("ascii"))
+        _write_atomic(VERSION_PATH, (version + "\n").encode("utf-8"))
+        try:
+            os.remove(RUNTIME_PATH)
+        except FileNotFoundError:
+            pass
+        _write_atomic(RUNTIME_PATH, data)
+    except OSError as e:
+        return False, "writing files failed (%s); run /vprepair" % e
+    return True, ""
+
+
+def _install_thread(p, version, label):
+    try:
+        if not version:
+            version, err = _fetch_latest_version()
+            if not version:
+                _main(_finish, p, False, label, err)
+                return
+        ok, msg = _install(version)
+        _main(_finish, p, ok, label, msg if not ok else version)
+    finally:
+        _state["busy"] = False
+
+
+def _start_install(p, version, label):
+    if _state["busy"]:
+        _out(p, "Netify IP Ban: an install/repair is already running")
+        return
+    _state["busy"] = True
+    _out(p, "Netify IP Ban: downloading runtime...")
+    threading.Thread(target=_install_thread, args=(p, version, label), daemon=True).start()
+
+
+def _finish(p, ok, label, detail):
+    if ok:
+        text = ("%s complete: runtime version %s is installed.\n\nRestart Nicotine+ (or disable "
+                "and re-enable the plugin) to load it." % (label, detail))
+    else:
+        text = "%s FAILED: %s" % (label, detail)
+    _out(p, "Netify IP Ban: " + text.replace("\n\n", " "))
+    _show_dialog(p, "Netify IP Ban", text, [("OK", "ok")], lambda key: None)
+
+
+# ------------------------------------------------------------ prompts
+
+def _prompt_update(p, local, latest):
+    if _state["update_prompted"]:
+        return
+    _state["update_prompted"] = True
+    text = ("A different version of Netify IP Ban is available.\n\nInstalled: %s\nLatest: %s\n\n"
+            "Install the latest version now?" % (local or "unknown", latest))
+
+    def answer(key):
+        if key == "yes":
+            _start_install(p, latest, "Update")
+
+    if not _show_dialog(p, "Netify IP Ban update", text,
+                        [("Update now", "yes"), ("Not now", "no")], answer):
+        _out(p, "Netify IP Ban: version %s is available (installed: %s). "
+                "Type /vpupdate yes to install it." % (latest, local or "unknown"))
+
+
+def _prompt_repair(p, reason):
+    if _state["repair_prompted"]:
+        return
+    _state["repair_prompted"] = True
+    text = ("The Netify IP Ban runtime script is damaged, missing or has been modified, so it "
+            "was NOT loaded.\n\nReason: %s\n\nRepair it now by re-downloading it?" % reason)
+
+    def answer(key):
+        if key == "yes":
+            _start_install(p, _read_text(VERSION_PATH) if _valid_local_version() else None, "Repair")
+
+    if not _show_dialog(p, "Netify IP Ban runtime problem", text,
+                        [("Repair now", "yes"), ("Not now", "no")], answer):
+        _out(p, "Netify IP Ban: runtime not loaded (%s). Type /vprepair to repair it." % reason)
+
+
+def _valid_local_version():
+    v = _read_text(VERSION_PATH)
+    return bool(v and _VERSION_RE.match(v))
+
+
+def _check_update(p, interactive=False, auto_install=False):
+    latest, err = _fetch_latest_version()
+    if latest is None:
+        if interactive:
+            _main(_out, p, "Netify IP Ban: update check failed: " + err)
+        return
+    local = _read_text(VERSION_PATH)
+    if latest == local:
+        if interactive:
+            _main(_out, p, "Netify IP Ban: version %s is the latest" % local)
+        return
+    if auto_install:
+        _main(_start_install, p, latest, "Update")
+    else:
+        if interactive:
+            _state["update_prompted"] = False
+        _main(_prompt_update, p, local, latest)
+
+
+# ------------------------------------------------------------ commands
+
+def _install_commands(p):
+    if not isinstance(getattr(p, "commands", None), dict):
+        p.commands = {}
+
+    def vpupdate(args="", **kwargs):
+        yes = str(args or "").strip().lower() in ("yes", "y")
+        threading.Thread(target=_check_update, args=(p, True, yes), daemon=True).start()
+
+    def vprepair(args="", **kwargs):
+        _start_install(p, _read_text(VERSION_PATH) if _valid_local_version() else None, "Repair")
+
+    p.commands["vpupdate"] = {"callback": vpupdate, "parameters": ["[yes]"],
+                              "description": "Check for a newer Netify IP Ban runtime ('yes' installs it)"}
+    p.commands["vprepair"] = {"callback": vprepair, "parameters": [],
+                              "description": "Re-download the installed Netify IP Ban runtime"}
+
+
+def _start_update_timer(p):
+    t = threading.Timer(STARTUP_DELAY, _check_update, args=(p, False, False))
+    t.daemon = True
+    t.start()
+
+
+# --------------------------------------------------------- boot sequence
+
+def _local_state():
+    """Returns (status, detail, runtime_bytes)."""
+    data = _read(RUNTIME_PATH)
+    if data is None:
+        return "missing", "runtime.py is missing", None
+    stored = (_read_text(HASH_PATH) or "").lower()
+    if not _HASH_RE.match(stored):
+        return "nohash", "the stored SHA-256 (runtime.sha256) is missing or invalid", None
+    actual = _sha256(data)
+    if actual != stored:
+        return "corrupt", "SHA-256 mismatch (expected %s..., found %s...)" % (stored[:12], actual[:12]), None
+    return "ok", "", data
+
+
+def _load_runtime(data):
+    module = types.ModuleType("netify_ip_ban_runtime")
+    module.__file__ = RUNTIME_PATH
+    code = compile(data, RUNTIME_PATH, "exec")
+    sys.modules[module.__name__] = module
+    exec(code, module.__dict__)
+    return module.Plugin
+
+
+class SafeModePlugin(BasePlugin):
+    """Loaded instead of the runtime when it can't be trusted or fails to load."""
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
+        self.commands = {}
+        _install_commands(self)
+        _say(self, "Netify IP Ban SAFE MODE (no IP checking): " + _BOOT_DETAIL)
+        t = threading.Timer(STARTUP_DELAY, _main, args=(_prompt_repair, self, _BOOT_DETAIL))
+        t.daemon = True
+        t.start()
 
-        self.commands = {
-            "ipcheck": {
-                "callback": self.ipcheck_command,
-                "description": "Dry run: fetch the netify page for an IP and show matched keywords (no bans)",
-                "parameters": ["<ip>"],
-            }
-        }
 
-        self.lock = threading.RLock()
-        self.seen = {}        # ip -> set(users)
-        self.user_ip = {}     # user -> ip
-        self.checked = set()  # ips checked and clean
-        self.pending = set()  # ips queued for lookup
-        self.requested = set()  # users we've asked the server for an address
-        self.flagged = {}     # ip -> set(users)
-        self.reasons = {}     # ip -> matched keywords
-        self.actioned = set()  # users we have banned/ignored
-        self.buddy_ips = set()  # IPs seen on buddies (never flagged)
-        self.last_dm = {}     # user -> time of last ban DM
-        self.queue = queue.Queue()
-        self.running = True
+_BOOT_STATUS, _BOOT_DETAIL, _BOOT_DATA = _local_state()
+_RuntimePlugin = None
+if _BOOT_STATUS == "ok":
+    try:
+        _RuntimePlugin = _load_runtime(_BOOT_DATA)
+    except Exception as _e:
+        _BOOT_STATUS = "broken"
+        _BOOT_DETAIL = "runtime failed to load: %s: %s" % (type(_e).__name__, _e)
 
-        self._load_log()
-        self._load_safe()
-        for ip, users in list(self.flagged.items()):
-            self._apply_ip(ip)
-            for user in users:
-                self._apply_user(user, ip)
 
-        self.worker = threading.Thread(target=self._worker, daemon=True)
-        self.worker.start()
-
-    # ------------------------------------------------------------------ hooks
-
-    def disable(self):
-        self.running = False
-        self.queue.put(None)
-
-    def user_resolve_notification(self, user, ip_address, port=None, country=None):
-        self._note_ip(user, ip_address)
-
-    def incoming_public_chat_notification(self, room, user, line):
-        self._see_user(user)
-
-    def incoming_private_chat_notification(self, user, line):
-        self._see_user(user)
-
-    def user_join_chatroom_notification(self, room, user):
-        self._see_user(user)
-
-    def join_chatroom_notification(self, room):
-        try:
-            users = self.core.chatrooms.joined_rooms[room].users
-            for user in list(users):
-                self._see_user(user)
-        except Exception:
-            pass
-
-    def search_request_notification(self, searchterm, user, token):
-        self._see_user(user)
-
-    def upload_queued_notification(self, user, virtual_path, real_path):
-        if self._is_buddy(user):
-            return
-        if user in self.actioned:
-            self._debug("Actioned user %s tried to download %s", user, virtual_path)
-            self._notify_banned(user)
-            return
-        self._see_user(user)
-
-    # ------------------------------------------------------- IP discovery
-
-    def _my_name(self):
-        for expr in (lambda: self.core.users.login_username,
-                     lambda: self.core.login_username):
+def _build_plugin_class(base):
+    class Plugin(base):
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, **kwargs)
             try:
-                name = expr()
-                if name:
-                    return name
+                _install_commands(self)
+                _say(self, "Netify IP Ban runtime version %s loaded" % (_read_text(VERSION_PATH) or "?"))
+                _start_update_timer(self)
             except Exception:
                 pass
-        return None
+    return Plugin
 
-    def _known_ip(self, user):
-        for expr in (lambda: self.core.users.addresses.get(user),
-                     lambda: self.core.user_addresses.get(user),
-                     lambda: self.core.protothread.user_addresses.get(user)):
-            try:
-                addr = expr()
-            except Exception:
-                continue
-            if not addr:
-                continue
-            if isinstance(addr, (tuple, list)):
-                addr = addr[0]
-            if isinstance(addr, str):
-                return addr
-        return None
 
-    def _request_ip(self, user):
-        for expr in (lambda: self.core.users.request_ip_address(user),
-                     lambda: self.core.request_ip_address(user)):
-            try:
-                expr()
-                return True
-            except Exception:
-                continue
-        return False
-
-    def _see_user(self, user):
-        if not user or user == self._my_name():
-            return
-        if self._is_buddy(user):
-            ip = self._known_ip(user)
-            if ip:
-                self.buddy_ips.add(ip)
-            return
-        ip = self._known_ip(user) or self.user_ip.get(user)
-        if ip:
-            self._note_ip(user, ip)
-            return
-        with self.lock:
-            if user in self.requested:
-                return
-            self.requested.add(user)
-        if self._request_ip(user):
-            threading.Timer(4, self._main, args=(self._recheck, user)).start()
-
-    def _recheck(self, user):
-        ip = self._known_ip(user)
-        if ip:
-            self._note_ip(user, ip)
-
-    def _note_ip(self, user, ip):
-        try:
-            addr = ipaddress.ip_address(str(ip).strip())
-        except ValueError:
-            return
-        if (addr.is_private or addr.is_loopback or addr.is_link_local
-                or addr.is_multicast or addr.is_unspecified or addr.is_reserved):
-            return
-        ip = str(addr)
-
-        if self._is_buddy(user):
-            self.buddy_ips.add(ip)
-            self._debug("Skipping buddy %s at %s", user, ip)
-            return
-
-        with self.lock:
-            self.user_ip[user] = ip
-            self.seen.setdefault(ip, set()).add(user)
-
-            if ip in self.flagged:
-                new_user = user not in self.flagged[ip]
-                self.flagged[ip].add(user)
-                self._main(self._debug, "%s at %s: already in flagged log, no lookup", user, ip)
-            else:
-                new_user = False
-                if ip in self.checked:
-                    self._main(self._debug, "%s at %s: already in safe log, no lookup", user, ip)
-                elif ip not in self.pending:
-                    self.pending.add(ip)
-                    self.queue.put(ip)
-                    self._main(self._debug, "Saw %s at %s, not in any log, queued netify lookup", user, ip)
-
-        if new_user:
-            self._apply_user(user, ip)
-            self._write_log()
-            self.log("Known flagged IP %s: also actioned user %s", (ip, user))
-
-    # --------------------------------------------------------- lookup worker
-
-    def _worker(self):
-        while self.running:
-            ip = self.queue.get()
-            if ip is None:
-                break
-            matched, detail = fetch_matches(ip)
-            if matched is None:
-                self._main(self._debug, "Netify lookup FAILED for %s: %s", ip, detail)
-            else:
-                self._main(self._debug, "Netify lookup OK for %s: %s, keywords matched: %s",
-                           ip, detail, ", ".join(matched) or "none")
-            self._main(self._result, ip, matched)
-            time.sleep(FETCH_DELAY)
-
-    def _result(self, ip, matched):
-        with self.lock:
-            self.pending.discard(ip)
-            if matched is None:
-                return  # lookup failed; will retry next time this IP is seen
-            if not matched:
-                self._mark_safe(ip)
-                return
-        self._flag(ip, matched)
-
-    def _flag(self, ip, matched):
-        if ip in self.buddy_ips:
-            self._debug("NOT flagging %s (matched: %s): a buddy is using this IP",
-                        ip, ", ".join(matched))
-            with self.lock:
-                self.checked.add(ip)
-            return
-        with self.lock:
-            users = set(self.seen.get(ip, set())) | self.flagged.get(ip, set())
-            self.flagged[ip] = users
-            self.reasons[ip] = matched
-        self._apply_ip(ip)
-        for user in users:
-            self._apply_user(user, ip)
-        self._write_log()
-        msg = "FLAGGED %s (matched: %s) - actioned users: %s" % (
-            ip, ", ".join(matched), ", ".join(sorted(users)) or "none yet")
-        self.log("%s", msg)
-        self._debug("%s", msg)
-
-    # ---------------------------------------------------------------- actions
-
-    def _try(self, label, fn, *args):
-        try:
-            fn(*args)
-            self._debug("ACTION OK: %s", label)
-            return True
-        except Exception as e:
-            self._debug("ACTION via API failed (%s): %s: %s", label, type(e).__name__, e)
-            return False
-
-    def _apply_ip(self, ip):
-        nf = getattr(self.core, "network_filter", None)
-        if nf is not None:
-            for name, verb in (("block_ip", "IP ban"), ("ignore_ip", "IP ignore")):
-                fn = getattr(nf, name, None)
-                if fn is None:
-                    self._debug("ACTION API missing: network_filter.%s (using config fallback)", name)
-                else:
-                    self._try("%s %s" % (verb, ip), fn, ip)
-        try:
-            server = self.config.sections["server"]
-            for key in ("ipblocklist", "ipignorelist"):
-                lst = server[key]
-                if isinstance(lst, dict):
-                    lst.setdefault(ip, "")
-                elif ip not in lst:
-                    lst.append(ip)
-            self.config.write_configuration()
-            self._debug("ACTION OK: config has IP %s in ban + ignore lists", ip)
-        except Exception as e:
-            self._debug("ACTION FAILED: config IP lists for %s: %s: %s", ip, type(e).__name__, e)
-
-    def _apply_user(self, user, ip=None):
-        if self._is_buddy(user):
-            self._debug("NOT actioning %s: user is on the buddy list", user)
-            return
-        self.actioned.add(user)
-        nf = getattr(self.core, "network_filter", None)
-        if nf is not None:
-            for name, verb in (("block_user", "account ban"), ("ignore_user", "account ignore")):
-                fn = getattr(nf, name, None)
-                if fn is None:
-                    self._debug("ACTION API missing: network_filter.%s (using config fallback)", name)
-                else:
-                    self._try("%s %s" % (verb, user), fn, user)
-        try:
-            server = self.config.sections["server"]
-            for key in ("banlist", "ignorelist"):
-                if user not in server[key]:
-                    server[key].append(user)
-            if ip:
-                for key in ("ipblocklist", "ipignorelist"):
-                    lst = server[key]
-                    if isinstance(lst, dict) and not lst.get(ip):
-                        lst[ip] = user
-            self.config.write_configuration()
-            self._debug("ACTION OK: config has account %s in ban + ignore lists (IP %s)", user, ip)
-        except Exception as e:
-            self._debug("ACTION FAILED: config account lists for %s: %s: %s", user, type(e).__name__, e)
-
-    # ------------------------------------------------------------------ log
-
-    def _write_log(self):
-        try:
-            with self.lock, open(LOG_FILE, "w", encoding="utf-8") as f:
-                for ip, users in self.flagged.items():
-                    reason = ", ".join(self.reasons.get(ip, []))
-                    line = "%s:%s" % (ip, ",".join(sorted(users)))
-                    if reason:
-                        line += " # matched: " + reason
-                    f.write(line + "\n")
-        except Exception as e:
-            self.log("Could not write %s: %s", (LOG_FILE, e))
-
-    def _load_log(self):
-        try:
-            with open(LOG_FILE, encoding="utf-8") as f:
-                for line in f:
-                    line = line.split(" # ")[0].strip()
-                    if ":" not in line:
-                        continue
-                    ip, users = line.split(":", 1)
-                    users = {u for u in users.split(",") if u}
-                    self.flagged[ip] = users
-                    self.seen.setdefault(ip, set()).update(users)
-        except FileNotFoundError:
-            pass
-        except Exception as e:
-            self.log("Could not read %s: %s", (LOG_FILE, e))
-
-    def _mark_safe(self, ip):
-        self.checked.add(ip)
-        try:
-            with open(SAFE_LOG_FILE, "a", encoding="utf-8") as f:
-                f.write("%s %d\n" % (ip, int(time.time())))
-        except Exception as e:
-            self.log("Could not write %s: %s", (SAFE_LOG_FILE, e))
-
-    def _load_safe(self):
-        now = time.time()
-        try:
-            with open(SAFE_LOG_FILE, encoding="utf-8") as f:
-                for line in f:
-                    parts = line.split()
-                    if not parts:
-                        continue
-                    ip = parts[0]
-                    try:
-                        stamp = int(parts[1]) if len(parts) > 1 else 0
-                    except ValueError:
-                        stamp = 0
-                    if SAFE_EXPIRY_DAYS and stamp and now - stamp > SAFE_EXPIRY_DAYS * 86400:
-                        continue
-                    if ip not in self.flagged:
-                        self.checked.add(ip)
-        except FileNotFoundError:
-            pass
-        except Exception as e:
-            self.log("Could not read %s: %s", (SAFE_LOG_FILE, e))
-
-    # -------------------------------------------------------------- utilities
-
-    def _is_buddy(self, user):
-        try:
-            for entry in self.config.sections["server"]["userlist"]:
-                name = entry[0] if isinstance(entry, (list, tuple)) else entry
-                if name == user:
-                    return True
-        except Exception:
-            pass
-        for expr in (lambda: self.core.buddies.users,
-                     lambda: self.core.userlist.buddies):
-            try:
-                if user in expr():
-                    return True
-            except Exception:
-                pass
-        return False
-
-    def _notify_banned(self, user):
-        now = time.time()
-        with self.lock:
-            if now - self.last_dm.get(user, 0) < DM_COOLDOWN:
-                self._debug("Ban DM to %s skipped (cooldown)", user)
-                return
-            self.last_dm[user] = now
-        try:
-            try:
-                self.send_private(user, BAN_MESSAGE, show_ui=False, switch_page=False)
-            except TypeError:
-                self.send_private(user, BAN_MESSAGE)
-            self._debug("Ban DM sent to %s", user)
-        except Exception as e:
-            self._debug("Ban DM to %s FAILED: %s: %s", user, type(e).__name__, e)
-
-    def _debug(self, msg, *args):
-        text = msg % args if args else msg
-        try:
-            from pynicotine.logfacility import log
-            log.add_debug("[Netify IP Ban] " + text)
-        except Exception:
-            try:
-                self.log("[debug] %s", text)
-            except Exception:
-                pass
-
-    def _main(self, fn, *args):
-        """Run fn on Nicotine+'s main thread when possible."""
-        try:
-            from pynicotine.events import events
-            events.invoke_main_thread(fn, *args)
-        except Exception:
-            fn(*args)
-
-    def ipcheck_command(self, args, **kwargs):
-        ip = (args or "").strip()
-        try:
-            ip = str(ipaddress.ip_address(ip))
-        except ValueError:
-            self._out("Usage: ipcheck <ip>")
-            return
-
-        def run():
-            matched, detail = fetch_matches(ip)
-            if matched is None:
-                msg = "%s: lookup failed - %s" % (ip, detail)
-            elif matched:
-                msg = "%s: WOULD BE FLAGGED (matched: %s) - %s" % (ip, ", ".join(matched), detail)
-            else:
-                msg = "%s: clean (no keywords matched) - %s" % (ip, detail)
-            self._main(self._out, msg)
-
-        threading.Thread(target=run, daemon=True).start()
-
-    def _out(self, text):
-        try:
-            self.output(text)
-        except Exception:
-            self.log("%s", text)
+Plugin = _build_plugin_class(_RuntimePlugin) if _RuntimePlugin else SafeModePlugin
