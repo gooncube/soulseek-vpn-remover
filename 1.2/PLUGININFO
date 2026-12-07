@@ -1,0 +1,4 @@
+Name = "Netify IP Ban"
+Version = "1.0"
+Authors = ["you"]
+Description = "Looks up every peer IP the client sees on netify.ai and bans/ignores the IP and all accounts tied to it if the page contains any keyword set in the plugin code."
