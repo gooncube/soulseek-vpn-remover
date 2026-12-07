@@ -27,6 +27,7 @@ It is not untested, i have tested that its functions all work, and I have it on 
 
 2: does it echo in debug whether it failed or succeeded to grab the netify.ai page? and then also echo in debug when it takes action against an account?
 
-3: make it ignore users that are on my buddy list, and make it send a dm to someone if it has taken action against them and they try to download from me, that message saying they are banned for use of a vpn (including paste with the code with an added full list of VPN services copied by-hand from Netify.ai)
+3: make it ignore users that are on my buddy list, and make it send a dm to someone if it has taken action against them and they try to download from me, that message saying they are banned for use of a vpn
+(including paste with the code with an added full list of VPN services copied by-hand from Netify.ai)
 
 4: make it so that whenever someone sends a message in a chatroom it will check, and if they join a chatroom it will check, and if i get a search request it will check, but first it always checks the ip against a local log to see if it is flagged as safe or violating before, if it is already flagged then it doesnt check again, so it doesnt check known-safe and known-dangerous IPs multiple times
