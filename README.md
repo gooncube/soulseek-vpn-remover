@@ -8,6 +8,9 @@ A Nicotine+ extension to ping the Netify.ai website to test if any of a detected
 
     Copy "PLUGININFO" and "__init__.py" to the folder
 
+    When you open Nicotine+ and activate the plugin, it should give a popup prompting you to update/install it,
+    if it does not, simply run the command /vprepair to manually prompt it to update/install
+
 # Functionalities:
     When it detects an IP address, it will grab the IP and first check it against log files, if it is logged then it will use the log to decide an action, if it is not logged then it will ping the HTML web page of Netify.ai with the specific IP to check, and apply a simple check for keywords. The keywords are chosen to be ones that appear on pages that are connected to a Tor circuit or to a VPN, and not ones connected to a residential IP
     
