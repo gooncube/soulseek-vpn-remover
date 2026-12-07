@@ -23,7 +23,7 @@ A Nicotine+ extension to ping the Netify.ai website to test if any of a detected
 
 
 It is not untested, i have tested that its functions all work, and I have it on my server gxdedsrv.
-# Yes, it is made with Claude, specifically Sonnet 5.5 Medium, using these prompts:
+# Yes, it is made with Claude, specifically Sonnet 5.5 Medium, using these prompts for the initial 1.0 version:
 
 
 1: make me a plugin for the soulseek client nicotine+ where whenever the plugin sees an ip, as in lets say someone joins a chatroom im in, or someone sends a search request to my client, or someone sends a message to me, basically every single IP my client can get access to, and it looks it up online by grabbing the webpage https://www.netify.ai/resources/ips/ suffixed by the IP, for instance https://www.netify.ai/resources/ips/198.44.136.252, and the plugin lets me put keywords in the code, not in plugin settings but in the code, where if they appear at all in the text in that web page when it pulls it then the plugin instantly IP bans, IP ignores, account bans, and account ignores that IP and user and all users attached to that IP, and then also adds that IP and all accounts it sees associated with it to a log file in my home directory
