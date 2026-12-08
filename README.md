@@ -1,6 +1,8 @@
 # soulseek-vpn-remover
 A Nicotine+ extension to ping the Netify.ai website and various similar IP lookup websites to test if any of a detected IP is connected to a VPN or to a Tor connection, and to use pattern-based profiling of chat messages to identify with decent confidence if a user is a troll-bot.
 
+Vibecoded, but not vibelogiced, the actual functions, like when the plugin does what and how, were all devised fully by a human, such as figuring out which websites to pull, and which parts of the HTML to read to fetch the correct data, and the specific patterns used to identify bots, were all devised by me, a human, with no help from AI, Claude did nothing except create the code to my specification, I did all the testing and devised the do-what-when-and-how
+
 # Installation
     In Nicotine+ settings, select the "Plugins" menu, then press "Add Plugins"
 
@@ -28,7 +30,6 @@ A Nicotine+ extension to ping the Netify.ai website and various similar IP looku
 
 It is not untested, i have tested that its functions all work, and I have it on my server gxdedsrv.
 # Yes, it is made with Claude, specifically Sonnet 5.5 Medium, using these prompts for the initial 1.0 version:
-
 
 1: make me a plugin for the soulseek client nicotine+ where whenever the plugin sees an ip, as in lets say someone joins a chatroom im in, or someone sends a search request to my client, or someone sends a message to me, basically every single IP my client can get access to, and it looks it up online by grabbing the webpage https://www.netify.ai/resources/ips/ suffixed by the IP, for instance https://www.netify.ai/resources/ips/198.44.136.252, and the plugin lets me put keywords in the code, not in plugin settings but in the code, where if they appear at all in the text in that web page when it pulls it then the plugin instantly IP bans, IP ignores, account bans, and account ignores that IP and user and all users attached to that IP, and then also adds that IP and all accounts it sees associated with it to a log file in my home directory
 
