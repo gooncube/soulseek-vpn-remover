@@ -3,6 +3,8 @@ A Nicotine+ extension to ping the Netify.ai website and various similar IP looku
 
 Vibecoded, but not vibelogiced, the actual functions, like when the plugin does what and how, were all devised fully by a human, such as figuring out which websites to pull, and which parts of the HTML to read to fetch the correct data, and the specific patterns used to identify bots, were all devised by me, a human, with no help from AI, Claude did nothing except create the code to my specification, I did all the testing and devised the do-what-when-and-how
 
+if you do not trust whether the plugin is safe, remember: it is FOSS and GPLv3, so feel free to look at or change the code!
+
 # Installation
     In Nicotine+ settings, select the "Plugins" menu, then press "Add Plugins"
 
