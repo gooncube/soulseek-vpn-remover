@@ -4,11 +4,19 @@ A Nicotine+ extension to ping the Netify.ai website and various similar IP looku
 Vibecoded, but not vibelogiced, the actual functions, like when the plugin does what and how, were all devised fully by a human, such as figuring out which websites to pull, and which parts of the HTML to read to fetch the correct data, and the specific patterns used to identify bots, were all devised by me, a human, with no help from AI, Claude did nothing except create the code to my specification, I did all the testing and devised the do-what-when-and-how
 
 if you do not trust whether the plugin is safe, remember: it is FOSS and GPLv3, so feel free to look at or change the code!
+
+
+
 heres a little help with that:
+
 the __init__.py file is a pre-runtime check for the runtime.py being intact and matching the latest version, including checking for and handling updates
+
 the runtime.py is the primary code that handles all the constant IP lookups and various other checks
+
 the runtimehash.sha256 file is a SHA256 hash of the runtime.py file, intended to verify the integrity of the runtime.py when you update
+
 the PLUGININFO file is a plaintext file that tells nicotine+ information about the plugin such as the name, description, version, and authors
+
 
 # Installation
     In Nicotine+ settings, select the "Plugins" menu, then press "Add Plugins"
